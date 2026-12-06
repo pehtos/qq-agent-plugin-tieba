@@ -34,6 +34,16 @@ const MAX_STYLE_BARS = 16;
 const MAX_STYLE_PER_BAR = 20;
 const MAX_REPLY_HISTORY = 60;
 
+// 贴吧线上实测与经典原生泡泡表情名（回帖时统一写成 #(表情名)）
+export const TIEBA_EMOTICONS = new Set([
+  '滑稽', '笑眼', '乖', '小乖', '呵呵', '哈哈', '吐舌', '阴险', '花心', '黑线',
+  '真棒', '怒', '太开心', 'OK', '茶杯', '勉强', '柯基暗中观察', '喷', '笑尿', '不听',
+  '泪', '惊哭', '捂嘴笑', '吃瓜', '冷', '玫瑰', '你懂的', '汗', '狂汗', '委屈',
+  '疑问', '鄙视', '不高兴', '惊讶', '开心', '酷', '啊', '咦', '吐', '钱',
+  '睡觉', '生气', '爱心', '心碎', '胜利', '大拇指', '弱', '药丸', '蜡烛', '沙发',
+  '太阳', '蛋糕', '音乐', 'haha', '小红脸', '懒得理', '犀利', '流汗滑稽', '酸', '狗头'
+]);
+
 // 吸收 dsh-tieba-dive 的客服腔拦截词表：拒绝 AI 腔和长篇说教，保持自然社区口语
 const TONE_GATE_PATTERNS = [
   { re: /(?:首先|其次|再次|最后|综上所述|总而言之|值得注意的是|需要指出的是)/, label: '公文/AI 列表腔' },
@@ -164,6 +174,28 @@ export function encodeSignedAppBody(params) {
   return new URLSearchParams(signed).toString();
 }
 
+/** 去掉表情名可能自带的外壳（#(...)、[...]）并 trim；无外壳则原样返回 */
+function stripEmoticonShell(raw) {
+  let name = String(raw ?? '').trim();
+  const shell = /^[#＃]?\s*(?:[（(]([\s\S]*)[)）]|[\[［]([\s\S]*)[\]］])$/.exec(name);
+  if (shell) name = String(shell[1] ?? shell[2] ?? '').trim();
+  return name;
+}
+
+/**
+ * 把回帖正文里的贴吧表情写法归一化成标准 `#(表情名)`：
+ *   - 半角/全角方括号：[滑稽]、［笑眼］
+ *   - 带 # / ＃ 的半角/全角括号：#（阴险）、＃(吃瓜)
+ * 未命中 TIEBA_EMOTICONS 的方括号/括号（[图]、(备注) 等）原样保留。
+ */
+export function normalizeReplyEmoticons(raw) {
+  return String(raw ?? '')
+    .replace(/[#＃]?\s*[\[［]\s*([^\[\]［］\s]{1,12})\s*[\]］]/g,
+      (match, name) => (TIEBA_EMOTICONS.has(name) ? `#(${name})` : match))
+    .replace(/[#＃]\s*[（(]\s*([^()（）\s]{1,12})\s*[)）]/g,
+      (match, name) => (TIEBA_EMOTICONS.has(name) ? `#(${name})` : match));
+}
+
 /** 把贴吧 App JSON 的 content[] 富文本块压成人类可读纯文本 + 图片列表 */
 export function renderContentBlocks(blocks, { maxChars = 600 } = {}) {
   const list = Array.isArray(blocks) ? blocks : [];
@@ -181,8 +213,16 @@ export function renderContentBlocks(blocks, { maxChars = 600 } = {}) {
       const txt = String(b.text || b.link || '').trim();
       if (txt) parts.push(txt);
     } else if (type === 2) {
-      const emo = String(b.c || b.text || '').trim();
-      if (emo) parts.push(`[${emo}]`);
+      // 贴吧协议里 b.c 是表情官方中文名，b.text 通常是内部编号（如 image_emoticon25）
+      const nameFromC = stripEmoticonShell(b.c);
+      if (nameFromC) {
+        parts.push(`#(${nameFromC})`);
+      } else {
+        const nameFromText = stripEmoticonShell(b.text);
+        if (nameFromText) {
+          parts.push(/^image_emoticon\d*$/i.test(nameFromText) ? '[表情]' : `#(${nameFromText})`);
+        }
+      }
     } else if (type === 3) {
       const img = String(b.cdn_src || b.big_cdn_src || b.origin_src || b.src || '').trim();
       if (img && !seenImg.has(img)) {
@@ -212,9 +252,9 @@ export function renderContentBlocks(blocks, { maxChars = 600 } = {}) {
   return { text: clipped, fullLength: text.length, images };
 }
 
-/** 检查回帖正文（长度 + 可选客服腔门禁 + 禁外链） */
+/** 检查回帖正文（长度 + 可选客服腔门禁 + 禁外链 + 纯表情灌水防护） */
 export function checkReplyContent(content, { toneGate = true } = {}) {
-  const text = String(content ?? '').replace(/\0/g, '').trim();
+  const text = normalizeReplyEmoticons(String(content ?? '').replace(/\0/g, '')).trim();
   if (text.length < 4) return { ok: false, reason: '回复太短（至少 4 个字）' };
   if (text.length > 350) return { ok: false, reason: '回复太长（请压到 350 字以内）' };
   if (toneGate) {
@@ -223,6 +263,10 @@ export function checkReplyContent(content, { toneGate = true } = {}) {
         return { ok: false, reason: `触发回帖语风门禁（${rule.label}），请换更自然的贴吧口语重写` };
       }
     }
+  }
+  const plainText = text.replace(/#\([^()\s]{1,12}\)/g, '').replace(/\s+/g, '');
+  if (plainText.length < 2) {
+    return { ok: false, reason: '不能只发表情，请带上实际回复内容' };
   }
   return { ok: true, text };
 }

@@ -12,6 +12,8 @@ import {
   extractBdussFromLogin,
   normalizeBarName,
   parseBarList,
+  TIEBA_EMOTICONS,
+  normalizeReplyEmoticons,
   renderContentBlocks,
   checkReplyContent,
   parseFrsPage,
@@ -96,14 +98,38 @@ async function main() {
     { type: 4, text: '楼主' },
     { type: 3, cdn_src: 'https://tiebapic.baidu.com/a.jpg' }
   ]);
-  assert.equal(rendered.text, '这波确实[滑稽]@楼主[图]');
+  assert.equal(rendered.text, '这波确实#(滑稽)@楼主[图]');
   assert.deepEqual(rendered.images, ['https://tiebapic.baidu.com/a.jpg']);
+
+  // 贴吧原生黄豆表情：c 优先、内部编号隐藏、外壳不重复嵌套
+  assert.ok(TIEBA_EMOTICONS instanceof Set);
+  assert.ok(TIEBA_EMOTICONS.has('滑稽') && TIEBA_EMOTICONS.has('流汗滑稽') && TIEBA_EMOTICONS.has('柯基暗中观察'));
+  assert.equal(renderContentBlocks([{ type: 2, c: '滑稽', text: 'image_emoticon25' }]).text, '#(滑稽)');
+  assert.equal(renderContentBlocks([{ type: 2, text: 'image_emoticon25' }]).text, '[表情]');
+  assert.equal(renderContentBlocks([{ type: 2, c: '#(笑眼)' }]).text, '#(笑眼)');
+
+  // 表情写法归一化：命中名单的方括号/带 # 括号统一成 #(表情名)，其它括号原样保留
+  assert.equal(normalizeReplyEmoticons('[滑稽]'), '#(滑稽)');
+  assert.equal(normalizeReplyEmoticons('［笑眼］'), '#(笑眼)');
+  assert.equal(normalizeReplyEmoticons('#（阴险）'), '#(阴险)');
+  assert.equal(normalizeReplyEmoticons('＃(吃瓜)'), '#(吃瓜)');
+  assert.equal(normalizeReplyEmoticons('今天[滑稽]一下'), '今天#(滑稽)一下');
+  assert.equal(normalizeReplyEmoticons('#(滑稽)'), '#(滑稽)');
+  assert.equal(normalizeReplyEmoticons('[图]'), '[图]');
+  assert.equal(normalizeReplyEmoticons('[不是表情]'), '[不是表情]');
+  assert.equal(normalizeReplyEmoticons('(备注)'), '(备注)');
 
   assert.equal(checkReplyContent('顶').ok, false);
   assert.equal(checkReplyContent('首先我认为这个游戏很好，希望对你有帮助').ok, false);
   assert.equal(checkReplyContent('看这个链接 https://example.com').ok, false);
   assert.equal(checkReplyContent('笑死，这建模看着比宣传片还离谱一点').ok, true);
-  console.log('✓ 2. 签名、富文本块、客服腔与外链门禁纯函数测试通过');
+  const emoReply = checkReplyContent('这游戏确实好玩[滑稽]');
+  assert.equal(emoReply.ok, true);
+  assert.ok(emoReply.text.includes('#(滑稽)'), '返回正文必须是归一化后的 #(滑稽)');
+  assert.equal(checkReplyContent('#(滑稽)').ok, false);
+  assert.match(checkReplyContent('#(滑稽)#(笑眼)').reason, /不能只发表情/);
+  assert.equal(checkReplyContent('首先我觉得不错[滑稽]，希望对你有帮助').ok, false, '客服腔即便带表情仍应拦截');
+  console.log('✓ 2. 签名、富文本块、贴吧黄豆表情归一化、纯表情灌水与客服腔/外链门禁纯函数测试通过');
 
   // 3. 解析器测试（frs / pb / floor / style_refs）
   const frsParsed = parseFrsPage({
@@ -402,9 +428,14 @@ async function main() {
   await assert.rejects(() => rt.handlers.reply({ kw: 'steam', tid: '11260819946', content: '这游戏打折确实值' }), /默认关闭/);
   rt.setSettings({ favoriteBars: 'steam', allowSign: true, allowReply: true, toneGate: true, replyGapSec: 60 });
   await assert.rejects(() => rt.handlers.reply({ kw: 'steam', tid: '11260819946', content: '首先我觉得很不错，希望对你有帮助' }), /语风门禁/);
-  const rep1 = await rt.handlers.reply({ kw: 'steam', tid: '11260819946', content: '这游戏打折确实值，够玩一整个周末了' });
+  const rep1 = await rt.handlers.reply({ kw: 'steam', tid: '11260819946', content: '这游戏打折确实值，够玩一整个周末了[滑稽]' });
   assert.equal(rep1.ok, true);
   assert.equal(rep1.pid, '154999');
+  const addCall = [...httpCalls].reverse().find((c) => c.url.endsWith('/c/c/post/add'));
+  assert.ok(addCall, '回帖应真实 POST 到 /c/c/post/add');
+  const postedContent = new URLSearchParams(addCall.body).get('content');
+  assert.ok(postedContent.includes('#(滑稽)'), 'POST body 中的 [滑稽] 必须已归一化为 #(滑稽)');
+  assert.ok(!postedContent.includes('[滑稽]'), 'POST body 不应残留旧写法 [滑稽]');
   await assert.rejects(() => rt.handlers.reply({ kw: 'steam', tid: '11260819946', content: '再来一条重复回复测试' }), /同一帖子每天只回 1 次/);
   await assert.rejects(() => rt.handlers.reply({ kw: 'steam', tid: '11260819999', content: '冷却期间换个帖子回一条' }), /回帖冷却中/);
   fakeNow += 65_000;
