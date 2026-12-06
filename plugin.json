@@ -1,0 +1,375 @@
+{
+  "id": "tieba",
+  "apiVersion": 2,
+  "name": "百度贴吧",
+  "version": "1.0.0",
+  "description": "百度贴吧（App 协议直连，免浏览器）：免登录即可逛吧看帖、读高赞热评、展开楼中楼与沉淀各吧神评语感；在控制台填入 BDUSS 后可解锁关注列表、查看 @我/回复我、每日签到，以及默认关闭且受四道门禁保护的公开回帖。",
+  "entry": "index.mjs",
+  "capabilities": [
+    "tools",
+    "http",
+    "config",
+    "secrets",
+    "approval",
+    "quota",
+    "storage",
+    "log"
+  ],
+  "httpDomains": [
+    "tiebac.baidu.com",
+    "tieba.baidu.com",
+    "passport.baidu.com"
+  ],
+  "httpMaxBytes": 524288,
+  "engines": {
+    "minVersion": "0.9.10"
+  },
+  "settings": {
+    "groups": [
+      {
+        "key": "account",
+        "title": "账号（可选）",
+        "description": "不填也能免登录逛吧、看帖、读热评和楼中楼；填入 BDUSS 后解锁已关注的吧、查 @我/回复我、每日签到与可选回帖。BDUSS 由宿主加密保存，插件回执与日志绝不回显。也支持直接点下方「扫码登录」用手机百度贴吧 App 或百度 App 扫码自动保存。",
+        "fields": [
+          {
+            "key": "bduss",
+            "label": "贴吧 BDUSS（Cookie 值）",
+            "type": "secret",
+            "help": "电脑浏览器登录 tieba.baidu.com → F12 → Application → Cookies → 复制 BDUSS 整串值（带不带 BDUSS= 前缀均可）。留空即为游客只读模式。也支持直接点下方「扫码登录」用手机百度贴吧 App 或百度 App 扫码自动保存。"
+          }
+        ]
+      },
+      {
+        "key": "browse",
+        "title": "逛吧与节奏",
+        "description": "走贴吧 App 端协议（tiebac.baidu.com），串行限速 + 随机抖动；撞到风控或验证会自动熔断冷却。",
+        "fields": [
+          {
+            "key": "favoriteBars",
+            "label": "常逛的吧（逗号或换行分隔）",
+            "type": "text",
+            "default": "steam, 显卡, 动漫",
+            "help": "例如：steam, 猫咪, 动漫。未指定吧名时会优先从这里挑；她也可以随时按自己此刻好奇的话题直接传吧名去逛任意贴吧（不会自动去翻你老号的历史关注列表）。"
+          },
+          {
+            "key": "intervalMs",
+            "label": "两次请求最小间隔（毫秒）",
+            "type": "number",
+            "default": 1200,
+            "min": 500,
+            "max": 5000,
+            "help": "进程内串行请求，相邻两次真实请求至少隔这么久，并自动叠加 ±250ms 随机抖动。"
+          },
+          {
+            "key": "breakerMinutes",
+            "label": "撞风控自动熔断时长（分钟）",
+            "type": "number",
+            "default": 30,
+            "min": 5,
+            "max": 720,
+            "help": "遇到百度安全验证或频控时立即熔断，期间不再发请求，保护账号与出口 IP。"
+          },
+          {
+            "key": "dedupeDays",
+            "label": "已读帖子去重天数",
+            "type": "number",
+            "default": 7,
+            "min": 1,
+            "max": 30,
+            "help": "最近几天已经看过的帖子会在列表里标出 seen=true，方便优先挑新帖看。"
+          }
+        ]
+      },
+      {
+        "key": "interact",
+        "title": "签到与回帖防护（写操作默认关闭）",
+        "description": "云服务器出口 IP 做读帖很稳，但频繁写操作容易触发贴吧风控。回帖默认关闭，开启后仍受审批、每日配额、客服腔拦截、单帖去重和冷却间隔多重约束。",
+        "fields": [
+          {
+            "key": "allowSign",
+            "label": "允许签到与关注吧（需填 BDUSS）",
+            "type": "boolean",
+            "default": true,
+            "help": "开启后可通过 tieba__sign 对单个吧或「常逛的吧」进行每日签到（默认不动账号历史关注列表，每天每吧自动去重）。"
+          },
+          {
+            "key": "allowReply",
+            "label": "允许公开回帖 / 楼中楼（默认关）",
+            "type": "boolean",
+            "default": false,
+            "help": "默认关闭以防社死或封号。打开后受写开关、每日配额（默认 15 条）与冷却间隔约束。"
+          },
+          {
+            "key": "toneGate",
+            "label": "回帖拦截客服腔（推荐保持开启）",
+            "type": "boolean",
+            "default": true,
+            "help": "拦住「首先/其次/综上所述/希望对你有帮助」这类浓重 AI 客服腔，退回重写。"
+          },
+          {
+            "key": "replyGapSec",
+            "label": "两条回帖最小间隔（秒）",
+            "type": "number",
+            "default": 60,
+            "min": 15,
+            "max": 600,
+            "help": "同一账号两次公开回帖之间至少等待这么久。"
+          }
+        ]
+      }
+    ]
+  },
+  "approvals": [
+    {
+      "action": "sign",
+      "label": "贴吧签到 / 关注吧",
+      "description": "以已配置的贴吧账号对指定贴吧执行关注或每日签到",
+      "defaultUses": 10
+    },
+    {
+      "action": "reply",
+      "label": "贴吧公开回帖 / 楼中楼",
+      "description": "以已配置的贴吧账号在贴吧帖子下公开发表回复",
+      "defaultUses": 1
+    }
+  ],
+  "quotas": {
+    "sign": 50,
+    "reply": 15
+  },
+  "tools": [
+    {
+      "name": "browse",
+      "timeoutMs": 25000,
+      "description": "逛一个百度贴吧的帖子列表（免登录可用）。传 kw（吧名，不带「吧」字，例如 steam、猫咪）可去逛任意你自己此刻想看、好奇的公开贴吧；不传 kw 时只从控制台配置的「常逛的吧」里挑一个（绝不自动去翻账号历史关注的吧）。支持按最新回复/最新发帖/精华排序、关键词置顶排序、过滤广告帖，并标记最近是否读过。逛到想看的帖子再用 tieba__read 读正文和热评。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "kw": {
+            "type": "string",
+            "description": "吧名（不带末尾「吧」字，如 steam、显卡、猫咪）；留空则从常逛吧里自动挑一个"
+          },
+          "page": {
+            "type": "number",
+            "description": "页码，默认 1（每页最多 20 条）"
+          },
+          "sort": {
+            "type": "string",
+            "enum": [
+              "reply",
+              "create",
+              "good"
+            ],
+            "description": "排序：reply=按最新回复（默认），create=按发帖时间，good=仅看精华"
+          },
+          "keyword": {
+            "type": "string",
+            "description": "可选：标题命中该关键词的帖子排到前面（不硬过滤其他帖）"
+          },
+          "limit": {
+            "type": "number",
+            "description": "最多返回几条帖子，默认 12（范围 3~20）"
+          }
+        }
+      }
+    },
+    {
+      "name": "read",
+      "timeoutMs": 25000,
+      "description": "读一条贴吧帖子的主楼正文与楼层回复（免登录可用）。返回标题、吧名、每层楼的楼层号 floor、楼层 id(pid)、作者名、真实点赞数 agree、正文纯文本、图片数量与楼中楼预览。支持 hotOnly=true 看高赞热评、lzOnly=true 只看楼主；阅读时会自动挑出高赞精彩回复沉淀到该吧风格库（只学语感不改人设）。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "tid": {
+            "type": "string",
+            "description": "帖子 ID（纯数字，从 tieba__browse 返回的 tid 获取）"
+          },
+          "page": {
+            "type": "number",
+            "description": "页码，默认 1"
+          },
+          "hotOnly": {
+            "type": "boolean",
+            "description": "是否按热度排序看高赞楼层，默认 false"
+          },
+          "lzOnly": {
+            "type": "boolean",
+            "description": "是否只看楼主，默认 false"
+          },
+          "limit": {
+            "type": "number",
+            "description": "本次最多返回多少层楼，默认 12（范围 3~25）"
+          },
+          "withImages": {
+            "type": "boolean",
+            "description": "是否附带图片链接，默认 false（仅给图片数量）"
+          }
+        },
+        "required": [
+          "tid"
+        ]
+      }
+    },
+    {
+      "name": "floor",
+      "timeoutMs": 25000,
+      "description": "展开贴吧某一条楼层下面的完整楼中楼子回复（免登录可用）。需要帖子 tid 与楼层 pid（从 tieba__read 返回的 floors[].pid 拿）。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "tid": {
+            "type": "string",
+            "description": "帖子 ID（纯数字）"
+          },
+          "pid": {
+            "type": "string",
+            "description": "楼层 ID（纯数字，从 tieba__read 的 pid 拿）"
+          },
+          "page": {
+            "type": "number",
+            "description": "楼中楼页码，默认 1"
+          }
+        },
+        "required": [
+          "tid",
+          "pid"
+        ]
+      }
+    },
+    {
+      "name": "account",
+      "timeoutMs": 25000,
+      "description": "查询贴吧插件状态与账号信息：status 查看是否配置 BDUSS、登录用户名、常逛吧、熔断与今日回帖余量；followed 列出已关注的吧（需 BDUSS）；inbox 查看 @我 与 回复我 的最新消息（需 BDUSS）；clear_breaker 手动解除风控熔断。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "status",
+              "followed",
+              "inbox",
+              "clear_breaker"
+            ],
+            "description": "操作类型，默认 status"
+          },
+          "page": {
+            "type": "number",
+            "description": "页码（仅 followed / inbox 有效），默认 1"
+          }
+        }
+      }
+    },
+    {
+      "name": "sign",
+      "timeoutMs": 30000,
+      "description": "贴吧每日签到（需要控制台配置 BDUSS + 开启允许签到 + sign 授权）。传 kw 签单个吧，或传 all=true 对「常逛的吧」批量签到（默认不去签老号历史关注的吧；单次最多 10 个，今天已签过的自动跳过）。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "kw": {
+            "type": "string",
+            "description": "要签到的吧名（不带末尾「吧」字）；传 all=true 时可省略"
+          },
+          "all": {
+            "type": "boolean",
+            "description": "为 true 时批量签到「常逛的吧」（单次最多 10 个，默认不动历史关注列表），默认 false"
+          },
+          "autoFollow": {
+            "type": "boolean",
+            "description": "若尚未关注该吧，是否先关注再签到，默认 true"
+          }
+        }
+      },
+      "action": "sign",
+      "actionTarget": "kw"
+    },
+    {
+      "name": "reply",
+      "timeoutMs": 25000,
+      "description": "在贴吧帖子下公开发表回复或楼中楼（默认关闭！须在控制台打开「允许公开回帖」+ 配置 BDUSS + 受写开关、每日配额、客服腔检查 + 4~350 字无外链 + 单帖每日限回 1 次 + 冷却间隔约束）。回复主楼只传 kw/tid/content；回复某楼的楼中楼额外传 quoteId（楼层 pid）。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "kw": {
+            "type": "string",
+            "description": "吧名（不带「吧」字）"
+          },
+          "tid": {
+            "type": "string",
+            "description": "帖子 ID（纯数字）"
+          },
+          "content": {
+            "type": "string",
+            "description": "回复正文，4~350 字，自然口语，禁止外链和 AI 客服腔"
+          },
+          "quoteId": {
+            "type": "string",
+            "description": "可选：回复某一楼的楼中楼时传入该楼的 pid（纯数字）；回主楼不传"
+          }
+        },
+        "required": [
+          "kw",
+          "tid",
+          "content"
+        ]
+      },
+      "action": "reply",
+      "actionTarget": "tid",
+      "actionPreview": "content"
+    },
+    {
+      "name": "style_refs",
+      "timeoutMs": 15000,
+      "description": "查看或检索从各贴吧高赞回复中沉淀下来的语感参考库（只学该吧说话节奏与玩梗气氛，绝不照抄也不改人设）。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "kw": {
+            "type": "string",
+            "description": "吧名；留空时列出已有风格库的吧概览"
+          },
+          "query": {
+            "type": "string",
+            "description": "可选：按话题关键词挑 2~4 条最贴近的参考语感"
+          },
+          "limit": {
+            "type": "number",
+            "description": "返回条数，默认 4（范围 1~10）"
+          }
+        }
+      }
+    },
+    {
+      "name": "login",
+      "timeoutMs": 25000,
+      "description": "百度贴吧扫码登录与登录态管理（支持控制台一键扫码弹窗和主人私聊；群聊禁止）。action=start 生成二维码，poll 查询扫码进度，status 查当前登录状态，logout 清除已保存的 BDUSS。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "start",
+              "poll",
+              "status",
+              "logout"
+            ],
+            "description": "操作类型：start 生成二维码，poll 查询扫码进度，status 查当前登录状态，logout 清除已保存的 BDUSS"
+          },
+          "channel": {
+            "type": "string",
+            "enum": [
+              "console",
+              "chat"
+            ],
+            "description": "发起通道（可选，控制台会自动传 console；私聊传 chat）"
+          }
+        },
+        "required": [
+          "action"
+        ]
+      }
+    }
+  ]
+}
